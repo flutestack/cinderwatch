@@ -1,0 +1,19 @@
+{
+  "name": "cinderwatch",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cinderwatch: a self-playing 3D isometric tower defense in a single HTML file.",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --input-type=module -e \"import fs from 'node:fs'; if (!fs.existsSync('index.html')) { console.error('Missing index.html'); process.exit(1); } console.log('Static build ready.');\"",
+    "lint": "node --check server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "express": "^5.3.0"
+  }
+}
