@@ -191,6 +191,60 @@ function genLayout(seed) {
   const { road, stream, pads } = best;
   return {
     seed, pts: road.poly, L: road.L, cave: { x: -14.6, z: road.zc }, gate: { x: road.kx, z: -11.4 }, kx: road.kx,
-    stream: stream.pts, cross: stream.cross, streamFront: stream.front, pads, mirrored: false,
+    stream: stream.pts, cross: stream.cross, streamFront: stream.front, pads, mirrored: false, way: road.way.map(p => p.slice()),
+  };
+}
+
+function layoutFromWaypoints(wayInput, padsInput, seed) {
+  if (!Array.isArray(wayInput) || wayInput.length < 2) return null;
+  const rng = makeRng((seed || 1) * 7919 + 13);
+  const way = wayInput.map(p => Array.isArray(p) ? [Number(p[0]), Number(p[1])] : [Number(p.x), Number(p.z)]);
+  let poly = relax(catmull(way, PATH_STEP), 10);
+  poly = resample(poly, PATH_STEP);
+  const start = way[0], end = way[way.length - 1];
+  poly[poly.length - 1] = [end[0], end[1]];
+  const n = poly.length, L = Math.max(PATH_STEP, (n - 1) * PATH_STEP);
+  const zc = start[1], kx = end[0];
+  const road = { poly, L, zc, kx, way };
+  let stream = tryStream(rng, road);
+  if (!stream) {
+    // Minimal non-crossing edge stream fallback so custom waypoints always build cleanly
+    const sp = [];
+    for (let k = 0; k <= 20; k++) { const u = k / 20; sp.push([lerp(BH - 2.2, BH + 0.6, u), lerp(-4, 4, u)]); }
+    stream = { pts: sp, cross: { i: 0, j: Math.floor(n / 2), s: Math.floor(n / 2) * PATH_STEP, x: BH - 2.2, z: -4, rel: HPI, ra: 0, fallback: true }, src: [BH - 2.2, -4], front: false };
+  }
+  let pads;
+  if (Array.isArray(padsInput) && padsInput.length > 0) {
+    pads = padsInput.map(p => {
+      const px = Number(p.x), pz = Number(p.z);
+      const md = polyMinDist(poly, px, pz);
+      const s = p.s !== undefined ? clamp(Number(p.s), 0, L) : md[1] * PATH_STEP;
+      let cov = p.cov;
+      if (cov === undefined) { cov = 0; for (let j = 0; j < poly.length; j++) if (dist2(px, pz, poly[j][0], poly[j][1]) < 36) cov += PATH_STEP; }
+      return { x: px, z: pz, s, side: p.side !== undefined ? p.side : 1, cov };
+    });
+    pads.sort((a, b) => a.s - b.s);
+  } else {
+    pads = choosePads(rng, road, stream.cross.fallback ? null : stream);
+    if (!pads) {
+      pads = [];
+      const off = ROAD_HALF + 2.0;
+      const count = Math.min(8, Math.max(4, Math.floor(L / 6)));
+      for (let k = 0; k < count; k++) {
+        const s = lerp(Math.min(4, L * 0.12), Math.max(L - 3, L * 0.88), k / Math.max(1, count - 1));
+        const i = clamp(Math.round(s / PATH_STEP), 0, n - 1);
+        const a = poly[Math.max(0, i - 2)], b = poly[Math.min(n - 1, i + 2)];
+        const tx = b[0] - a[0], tz = b[1] - a[1], tl = Math.hypot(tx, tz) || 1;
+        const side = (k & 1) ? 1 : -1;
+        const px = clamp(poly[i][0] - tz / tl * off * side, -BH + 2.4, BH - 2.4);
+        const pz = clamp(poly[i][1] + tx / tl * off * side, -BH + 2.4, BH - 2.4);
+        pads.push({ x: px, z: pz, s, side, cov: 10 });
+      }
+    }
+  }
+  const caveX = Math.abs(start[0] + 17.6) < 0.5 ? -14.6 : start[0];
+  return {
+    seed, pts: poly, L, cave: { x: caveX, z: zc }, gate: { x: kx, z: end[1] }, kx,
+    stream: stream.pts, cross: stream.cross, streamFront: stream.front, pads, mirrored: false, way,
   };
 }

@@ -40,10 +40,40 @@ void main(){
   });
 }
 
-function buildBoard(seed, index) {
+function buildBoard(seed, index, opts) {
+  const levelDef = opts && opts.levelDef ? opts.levelDef : null;
+  const hasCustomWay = !!(levelDef && !levelDef._generated && Array.isArray(levelDef.waypoints) && levelDef.waypoints.length >= 2);
+  const hasCustomPads = !!(levelDef && !levelDef._generated && Array.isArray(levelDef.pads) && levelDef.pads.length > 0);
   let lay = null, ls = seed;
-  while (!lay) { lay = genLayout(ls); ls += 101; }
-  const bio = biomeFor(index), RL = bio.relief; applyBiomePalette(bio);
+  if (hasCustomWay) {
+    lay = layoutFromWaypoints(levelDef.waypoints, hasCustomPads ? levelDef.pads : null, seed);
+  }
+  while (!lay) {
+    lay = genLayout(ls);
+    ls += 101;
+  }
+  if (hasCustomPads && !hasCustomWay) {
+    const poly = lay.pts, L = lay.L;
+    lay.pads = levelDef.pads.map(p => {
+      const px = Number(p.x), pz = Number(p.z), md = polyMinDist(poly, px, pz);
+      const s = p.s !== undefined ? clamp(Number(p.s), 0, L) : md[1] * PATH_STEP;
+      let cov = p.cov;
+      if (cov === undefined) { cov = 0; for (let j = 0; j < poly.length; j++) if (dist2(px, pz, poly[j][0], poly[j][1]) < 36) cov += PATH_STEP; }
+      return { x: px, z: pz, s, side: p.side !== undefined ? p.side : 1, cov };
+    }).sort((a, b) => a.s - b.s);
+  }
+  if (levelDef && (!levelDef.waypoints || levelDef._generated)) {
+    levelDef.waypoints = lay.way ? lay.way.map(p => p.slice()) : lay.pts.filter((_, i) => i % 16 === 0).map(p => p.slice());
+    levelDef.pads = lay.pads.map(p => ({ x: p.x, z: p.z, s: p.s, side: p.side, cov: p.cov }));
+    levelDef._generated = true;
+  }
+  const bioOverride = levelDef && levelDef.biomeId ? regGetBiome(levelDef.biomeId) : null;
+  const bio = bioOverride || biomeFor(index), RL = bio.relief; applyBiomePalette(bio);
+  const bakedCol = Object.assign({}, COL);
+  const isMirrored = (hasCustomWay || hasCustomPads) ? !!(levelDef && levelDef.mirrored) : (index % 2) === 1;
+  const envData = (levelDef && typeof EnvironmentSystem !== 'undefined') ? EnvironmentSystem.ensureEnv(levelDef) : null;
+  const envOff = (x, z) => (envData ? EnvironmentSystem.getCustomOffset(isMirrored ? z : x, isMirrored ? x : z, envData) : 0);
+  const envHillOff = (x, z) => (envData ? EnvironmentSystem.getHillOffset(isMirrored ? z : x, isMirrored ? x : z, envData) : 0);
   const rng = makeRng(seed * 9176 + 11); soupRng = makeRng(seed * 131 + 5);
   const sd = (seed * 53) % 997;
   const P = lay.pts, n = P.length, L = lay.L, kx = lay.kx, zc = lay.cave.z;
@@ -68,6 +98,8 @@ function buildBoard(seed, index) {
     for (let u = 0; u < sn; u++) swl[u] += k; }
   const ci0 = Math.round(lay.cross.s / PATH_STEP), wlc = swl[lay.cross.i];
   { const need = Math.max(.4, wlc + 1.0 - py[ci0]); for (let i = 0; i < n; i++) py[i] += need * smooth(3.6, .7, Math.abs(i - ci0) * PATH_STEP); }
+  const basePy = py.slice();
+  if (envData) { for (let i = 0; i < n; i++) py[i] += envHillOff(px[i], pz[i]); }
   const keepY = py[n - 1];
 
   const DN = 145, DS = .25, dRoad = new Float32Array(DN * DN), iRoad = new Uint16Array(DN * DN), dStr = new Float32Array(DN * DN), iStr = new Uint16Array(DN * DN);
@@ -124,18 +156,20 @@ function buildBoard(seed, index) {
   };
 
   const chunks = [];
-  for (let j = 0; j < NCH; j++) for (let i = 0; i < NCH; i++) chunks.push({ i, j, soup: new Soup(), water: new Soup(), cx: -BH + (i + .5) * CHUNK, cz: -BH + (j + .5) * CHUNK, extras: [], kind: 'chunk' });
+  for (let j = 0; j < NCH; j++) for (let i = 0; i < NCH; i++) chunks.push({ i, j, soup: new Soup(), road: new Soup(), water: new Soup(), cx: -BH + (i + .5) * CHUNK, cz: -BH + (j + .5) * CHUNK, extras: [], kind: 'chunk', terrainVertCount: 0, roadIdx: [] });
   const chunkAt = (x, z) => chunks[clamp(Math.floor((z + BH) / CHUNK), 0, NCH - 1) * NCH + clamp(Math.floor((x + BH) / CHUNK), 0, NCH - 1)];
   const structs = [];
   const fires = [], glows = [];
 
   const NV = Math.round(2 * BH / CELL) + 1, CPC = Math.round(CHUNK / CELL);
-  const VX = new Float32Array(NV * NV), VZ = new Float32Array(NV * NV), VY = new Float32Array(NV * NV), VC = new Float32Array(NV * NV), HG = new Float32Array(NV * NV);
+  const VX = new Float32Array(NV * NV), VZ = new Float32Array(NV * NV), VY = new Float32Array(NV * NV), VC = new Float32Array(NV * NV), HG = new Float32Array(NV * NV), baseHG = new Float32Array(NV * NV);
   for (let j = 0; j < NV; j++) for (let i = 0; i < NV; i++) {
     let x = -BH + i * CELL, z = -BH + j * CELL; const o = j * NV + i;
-    HG[o] = hAt(x, z);
+    const hb = hAt(x, z);
+    baseHG[o] = hb;
+    HG[o] = hb + envOff(x, z);
     if (i % CPC !== 0) x += (h2(i, j, sd) - .5) * .26; if (j % CPC !== 0) z += (h2(i, j, sd + 1) - .5) * .26;
-    VX[o] = x; VZ[o] = z; VY[o] = hAt(x, z); VC[o] = _cl;
+    VX[o] = x; VZ[o] = z; VY[o] = hAt(x, z) + envOff(x, z); VC[o] = _cl;
   }
   const heightAt = (x, z) => {
     const fx = clamp((x + BH) / CELL, 0, NV - 1.001), fz = clamp((z + BH) / CELL, 0, NV - 1.001), i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j, o = j * NV + i;
@@ -166,6 +200,7 @@ function buildBoard(seed, index) {
       S.tri(t[0], t[1], t[2], m[0], m[1], m[2], m[3] ? { emis: m[3] } : undefined);
     }
   }
+  for (const ch of chunks) ch.terrainVertCount = ch.soup.verts;
   const facing = (S, a, b, c, d, ox, oz, col, layer, rough, o) => {
     _sa.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]); _sb.set(c[0] - a[0], c[1] - a[1], c[2] - a[2]); _sn.crossVectors(_sa, _sb);
     if (_sn.x * ox + _sn.z * oz + _sn.y * 1e-3 >= 0) S.quad(a, b, c, d, col, layer, rough, o); else S.quad(a, d, c, b, col, layer, rough, o);
@@ -225,15 +260,15 @@ function buildBoard(seed, index) {
     const mud = onBridge ? 0 : smooth(.57, .7, fbm(x * .3 + 7, z * .3, sd + 25, 2));
     c = mixC(c, COL.mud, mud * .85); rough = lerp(rough, .3, mud) - rut * .12;
     if (Math.abs(off) > 1.3) { c = mixC(c, COL.earth, .8); rough = .95; y = onBridge ? py[ii] - .04 : heightAt(x, z) + .012; }
-    return [x, y, z, c, rough];
+    return [x, y, z, c, rough, ii];
   };
   const rows = []; for (let i = 0; i < n; i += 2) rows.push(i); if (rows[rows.length - 1] !== n - 1) rows.push(n - 1);
   const rv = rows.map(i => OFF.map((_, k) => roadVert(i, k, 0)));
   rv.push(OFF.map((_, k) => roadVert(n - 1, k, 1.3)));
   for (let r = 0; r < rv.length - 1; r++) for (let k = 0; k < OFF.length - 1; k++) {
     const a = rv[r][k], b = rv[r][k + 1], c = rv[r + 1][k + 1], d = rv[r + 1][k];
-    const S = chunkAt((a[0] + c[0]) / 2, (a[2] + c[2]) / 2).soup;
-    for (const v of [a, b, c, a, c, d]) S.v(v[0], v[1], v[2], 0, 1, 0, v[3][0], v[3][1], v[3][2], v[0] * .25, v[2] * .25, L_COBBLE, v[4]);
+    const ch = chunkAt((a[0] + c[0]) / 2, (a[2] + c[2]) / 2), S = ch.road;
+    for (const v of [a, b, c, a, c, d]) { S.v(v[0], v[1], v[2], 0, 1, 0, v[3][0], v[3][1], v[3][2], v[0] * .25, v[2] * .25, L_COBBLE, v[4]); ch.roadIdx.push(v[5]); }
   }
   for (let q = 0; q < 16; q++) {
     const i = rng.int(20, n - 20); if (Math.abs(i - ci0) * PATH_STEP < 4) continue;
@@ -315,8 +350,10 @@ function buildBoard(seed, index) {
   }
 
   const B = {
-    seed, index, lay, L, n, px, pz, py, tx, tz, pads, kx, zc, keepY, heightAt, hAt, chunks, structs, fires, glows, chunkAt, rng, sd, bio, ponds, env: [],
-    dRoadAt: (x, z) => dfAt(dRoad, x, z), dStrAt: (x, z) => dfAt(dStr, x, z), cross: lay.cross, ci0, wlc, swl, SP, fallAt, mirrored: (index % 2) === 1,
+    seed, index, levelDef, lay, L, n, px, pz, py, basePy, tx, tz, pads, kx, zc, keepY, heightAt, hAt, HG, baseHG, NV, chunks, structs, fires, glows, chunkAt, rng, sd, bio, bakedCol, ponds, env: [], envGroup: null, sceneryGroup: null,
+    legacyProps: { trees: [], landmarks: [], rocks: [] }, streamBridge: null,
+    dRoadAt: (x, z) => dfAt(dRoad, x, z), dStrAt: (x, z) => dfAt(dStr, x, z), cross: lay.cross, ci0, wlc, swl, SP, fallAt, mirrored: isMirrored,
+    pathMeshes: [], padMeshes: [], pathGroup: null, padGroup: null, rawPads: [],
     put(T, x, z, o = {}) { const y = o.y === undefined ? heightAt(x, z) + (o.dy || 0) : o.y; chunkAt(x, z).soup.merge(T, { p: [x, y, z], ry: o.ry || 0, r: o.r, s: o.s, tint: o.tint, ao: o.ao === undefined ? [0, .55, .6] : o.ao }); },
   };
   buildBridge(B); buildPads(B); buildKeep(B); buildCave(B); scatterProps(B);
@@ -350,13 +387,50 @@ function finalizeBoard(B) {
     for (const ch of B.chunks) mark(ch.soup); for (const st of B.structs) mark(st.soup);
     for (let z = 0; z < TN; z++) for (let x = 0; x < TN; x++) { let m = -99; for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) { const xx = x + dx, zz = z + dz; if (xx >= 0 && zz >= 0 && xx < TN && zz < TN && raw[zz * TN + xx] > m) m = raw[zz * TN + xx]; } top[z * TN + x] = m; }
     B.topAt = (x, z) => { if (mir) { const t = x; x = z; z = t; } return top[clamp(Math.floor((z + BH) * 2), 0, TN - 1) * TN + clamp(Math.floor((x + BH) * 2), 0, TN - 1)]; }; }
-  const mkPiece = (soup, cx, cy, cz, kind, water, extras) => {
-    if (mir) { soup.mirrorXZ(); if (water) water.mirrorXZ(); const t = cx; cx = cz; cz = t; }
+  const mkPiece = (soup, cx, cy, cz, kind, water, extras, road, tVertCount, roadIdx) => {
+    if (mir) { soup.mirrorXZ(); if (water) water.mirrorXZ(); if (road) road.mirrorXZ(); const t = cx; cx = cz; cz = t; }
     const P = soup.P; for (let i = 0; i < P.length; i += 3) { P[i] -= cx; P[i + 1] -= cy; P[i + 2] -= cz; }
-    const mesh = new THREE.Mesh(soup.build(), MAT.world); mesh.castShadow = kind !== 'beaconTower' && kind !== 'keep'; mesh.receiveShadow = true; mesh.position.set(cx, cy, cz);
+    const geo = soup.build();
+    const mesh = new THREE.Mesh(geo, MAT.world); mesh.castShadow = kind !== 'beaconTower' && kind !== 'keep'; mesh.receiveShadow = true; mesh.position.set(cx, cy, cz);
+    mesh.userData.styleRole = kind === 'chunk' ? 'ground' : (kind === 'keep' || kind === 'beaconTower' ? 'castle_wall' : (kind === 'cave' ? 'cliff' : 'landmark'));
+    if (geo.attributes.color) mesh.userData.cwBaseColor = geo.attributes.color.array.slice();
+    if (tVertCount > 0 && geo.attributes.position) {
+      mesh.userData.cwTerrainVertCount = tVertCount;
+      const bp = new Float32Array(tVertCount * 3);
+      const pa = geo.attributes.position.array;
+      for (let vi = 0; vi < tVertCount * 3; vi++) bp[vi] = pa[vi];
+      // Subtract initial custom env offset so live sculpting always displaces cleanly from base terrain
+      if (typeof EnvironmentSystem !== 'undefined' && B.levelDef) {
+        const env = EnvironmentSystem.ensureEnv(B.levelDef);
+        for (let v = 0; v < tVertCount; v++) {
+          const o = v * 3;
+          bp[o + 1] -= EnvironmentSystem.getCustomOffset(bp[o] + cx, bp[o + 2] + cz, env);
+        }
+      }
+      mesh.userData.cwBaseTerrainPos = bp;
+    }
+    if (road && road.verts) {
+      const RP = road.P; for (let i = 0; i < RP.length; i += 3) { RP[i] -= cx; RP[i + 1] -= cy; RP[i + 2] -= cz; }
+      const rg = road.build();
+      const rm = new THREE.Mesh(rg, MAT.world); rm.receiveShadow = true; rm.castShadow = false;
+      rm.userData.styleRole = 'road';
+      if (rg.attributes.color) rm.userData.cwBaseColor = rg.attributes.color.array.slice();
+      if (Array.isArray(roadIdx) && roadIdx.length && rg.attributes.position) {
+        const rArr = rg.attributes.position.array;
+        const rBaseY = new Float32Array(roadIdx.length);
+        for (let v = 0; v < roadIdx.length; v++) {
+          const ri = roadIdx[v];
+          const initDy = B.basePy ? (B.py[ri] - B.basePy[ri]) : 0;
+          rBaseY[v] = rArr[v * 3 + 1] - initDy;
+        }
+        rm.userData.cwBaseRoadY = rBaseY;
+        rm.userData.cwRoadIdx = new Uint16Array(roadIdx);
+      }
+      mesh.add(rm); B.pathMeshes.push(rm);
+    }
     if (water && water.verts) {
       const W = water.P; for (let i = 0; i < W.length; i += 3) { W[i] -= cx; W[i + 1] -= cy; W[i + 2] -= cz; }
-      const wm = new THREE.Mesh(water.build(), MAT.water); wm.receiveShadow = true; mesh.add(wm);
+      const wm = new THREE.Mesh(water.build(), MAT.water); wm.receiveShadow = true; wm.userData.styleRole = 'water'; mesh.add(wm);
     }
     for (const ex of extras || []) {
       if (mir) ex.soup.mirrorXZ();
@@ -378,15 +452,41 @@ function finalizeBoard(B) {
     }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P.subarray(0, o), 3)); g.computeBoundingSphere(); B.casterTris = o / 9; B.casterAll = n / 9;
     B.caster = new THREE.Mesh(g, MAT.caster); B.caster.castShadow = true; B.caster.frustumCulled = false; B.group.add(B.caster); }
-  for (const ch of B.chunks) mkPiece(ch.soup, ch.cx, 0, ch.cz, 'chunk', ch.water, ch.extras);
+  for (const ch of B.chunks) mkPiece(ch.soup, ch.cx, 0, ch.cz, 'chunk', ch.water, ch.extras, ch.road, ch.terrainVertCount, ch.roadIdx);
   for (const st of B.structs) mkPiece(st.soup, st.cx, st.cy, st.cz, st.kind, null, st.extras);
+  B.padGroup = new THREE.Group();
+  B.group.add(B.padGroup);
+  for (let pi = 0; pi < B.rawPads.length; pi++) {
+    const rp = B.rawPads[pi], S = rp.soup;
+    if (mir) S.mirrorXZ();
+    const pxp = mir ? rp.z : rp.x, pzp = mir ? rp.x : rp.z;
+    const g = S.build();
+    const pm = new THREE.Mesh(g, MAT.world);
+    pm.position.set(pxp, rp.y, pzp);
+    pm.receiveShadow = true; pm.castShadow = true;
+    pm.userData.padIndex = pi;
+    pm.userData.styleRole = 'tower_wall';
+    if (g.attributes.color) pm.userData.cwBaseColor = g.attributes.color.array.slice();
+    B.padGroup.add(pm); B.padMeshes.push(pm);
+  }
+  B.rawPads.length = 0;
   if (mir) {
     const sa = (a, b) => { for (let i = 0; i < a.length; i++) { const t = a[i]; a[i] = b[i]; b[i] = t; } };
     sa(B.px, B.pz); sa(B.tx, B.tz);
     for (const p of B.pads) sw(p); for (const f of B.fires) sw(f); for (const g of B.glows) sw(g); for (const q of B.ponds) sw(q); for (const e of B.env) sw(e);
+    if (B.legacyProps) {
+      for (const t of (B.legacyProps.trees || [])) sw(t);
+      for (const l of (B.legacyProps.landmarks || [])) sw(l);
+      for (const r of (B.legacyProps.rocks || [])) sw(r);
+    }
+    if (B.streamBridge) {
+      sw(B.streamBridge);
+      B.streamBridge.yaw = HPI - B.streamBridge.yaw;
+    }
     sw(B.beacon); sw(B.gate); sw(B.cave); if (B.fallAt) { sw(B.fallAt); const t = B.fallAt.ox; B.fallAt.ox = B.fallAt.oz; B.fallAt.oz = t; }
     const h0 = B.heightAt; B.heightAt = (x, z) => h0(z, x);
     const d0 = B.dRoadAt; B.dRoadAt = (x, z) => d0(z, x);
+    const ds0 = B.dStrAt; B.dStrAt = (x, z) => ds0(z, x);
     for (const sp of B.SP) { const t = sp[0]; sp[0] = sp[1]; sp[1] = t; }
     B.cross = Object.assign({}, B.cross, { x: B.cross.z, z: B.cross.x });
   }
@@ -399,17 +499,21 @@ function finalizeBoard(B) {
     }
     for (let i = 0; i < NR; i++) { const a = i * 2; idx.push(a, a + 1, a + 3, a, a + 3, a + 2); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3)); g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uv), 2)); g.setIndex(idx);
-    const fm = new THREE.Mesh(g, MAT.fall); fm.renderOrder = 2; pc.mesh.add(fm);
+    const fm = new THREE.Mesh(g, MAT.fall); fm.renderOrder = 2; fm.userData.styleRole = 'water'; pc.mesh.add(fm);
   }
   { const n = B.n, W = 14; B.ax = new Float32Array(n); B.az = new Float32Array(n);
     for (let i = 0; i < n; i++) { const w = Math.min(W, i, n - 1 - i); let sx = 0, sz = 0; for (let k = -w; k <= w; k++) { sx += B.px[i + k]; sz += B.pz[i + k]; } B.ax[i] = sx / (2 * w + 1); B.az[i] = sz / (2 * w + 1); } }
   for (const p of B.pads) { p.y = p.y0 + .29; p.tower = null; p.face = 0; const q = pathNear(B, p.x, p.z, p.s, 30); p.s = q.s; p.face = Math.atan2(B.px[q.i] - p.x, B.pz[q.i] - p.z); }
+  if (typeof EnvironmentSystem !== 'undefined') {
+    EnvironmentSystem.applyEnvironment(B, B.levelDef);
+  }
   B.soupsDone = true; setBoardCasting(B, false);
-  B.chunks.forEach(c => { c.soup = c.water = null; }); B.structs.forEach(s => { s.soup = null; });
+  B.chunks.forEach(c => { c.soup = c.water = c.road = null; c.roadIdx = null; }); B.structs.forEach(s => { s.soup = null; });
 }
 
 function setBoardCasting(B, moving) { B.caster.visible = !moving; for (const p of B.pieces) if (p.kind === 'chunk' || p.kind === 'cave') p.mesh.castShadow = moving; }
 function disposeBoard(B) {
+  if (!B || !B.group) return;
   B.group.traverse(o => { if (o.geometry) o.geometry.dispose(); });
   if (B.group.parent) B.group.parent.remove(B.group);
 }

@@ -4,7 +4,7 @@ const _cr = new THREE.Vector3(), _cu = new THREE.Vector3(), _cd = new THREE.Vect
 function applyCamera() {
   const cam = R.cam, e = CAM.elev, sy = Math.sin(CAM.yaw), cy = Math.cos(CAM.yaw);
   _cd.set(Math.cos(e) * sy, Math.sin(e), Math.cos(e) * cy); _cr.set(cy, 0, -sy); _cu.set(-Math.sin(e) * sy, Math.cos(e), -Math.sin(e) * cy);
-  const aspect = R.dw / R.dh, base = Math.max(R.viewH, lerp(R.fitTall, R.fitW, smooth(.62, 1.15, aspect)) / aspect), vh = base / CAM.zoom;
+  const aspect = R.dw / R.dh, base = Math.max(R.viewH, lerp(R.fitTall, R.fitW, smooth(.62, 1.15, aspect)) / aspect), vh = base / (CAM.zoom + (G.camPunch || 0) * 0.055);
   CAM.base = base; CAM.aspect = aspect;
   R.px = vh / R.ih; R.viewW = vh * aspect; R.dofScale = base / R.viewH / CAM.zoom;
   _ct.set(CAM.x, CAM.y, CAM.z).addScaledVector(_cr, FX.shakeX).addScaledVector(_cu, FX.shakeY - R.shiftY + (R.hudTop || 0) / R.dh * vh * .5);
@@ -19,6 +19,7 @@ function applyCamera() {
   R.dofD = (BH - _ct.x) * _cd.x - _ct.y * _cd.y + (BH - _ct.z) * _cd.z;
 }
 function updateCamera(dt) {
+  if (typeof MenuSystem !== 'undefined' && MenuSystem.updateCamera && MenuSystem.updateCamera(dt)) return;
   const B = G.B; let wx = 0, wz = 0, ws = 7, boss = false;
   if (G.phase === 'play' || G.phase === 'defeat') {
     for (const m of G.mons) {
@@ -29,6 +30,17 @@ function updateCamera(dt) {
     for (const t of G.towers) if (t.recent > 5) { const w = Math.min(4, t.recent / 20); wx += t.x * w; wz += t.z * w; ws += w; }
   }
   let tx = wx / ws, tz = wz / ws; const l = Math.hypot(tx, tz), lim = lerp(10.5, 6.5, smooth(.62, 1.15, CAM.aspect)); if (l > lim) { tx *= lim / l; tz *= lim / l; }
+  if (G.phase === 'victory') {
+    const b = B && B.beacon ? B.beacon : { x: 0, z: 0 };
+    CAM.man = false; CAM.za = null;
+    CAM.fx = damp(CAM.fx, b.x * 0.45, 0.8, dt); CAM.fz = damp(CAM.fz, b.z * 0.45, 0.8, dt);
+    CAM.sx = damp(CAM.sx, CAM.fx, 0.8, dt); CAM.sz = damp(CAM.sz, CAM.fz, 0.8, dt);
+    CAM.x = CAM.sx; CAM.z = CAM.sz;
+    CAM.zoom = damp(CAM.zoom, 0.94, 0.8, dt);
+    CAM.y = damp(CAM.y, 0.5, 1, dt);
+    CAM.yaw += dt * 0.08;
+    return;
+  }
   const away = G.phase === 'clear' || G.phase === 'crumble' || G.phase === 'rise';
   if (away) { tx = 0; tz = 0; }
   CAM.fx = damp(CAM.fx, tx, .9, dt); CAM.fz = damp(CAM.fz, tz, .9, dt);
@@ -77,14 +89,21 @@ function step(rdt) {
   const B = G.B;
   beginParts(); G.hbars.length = 0;
   updateFX(dt, G.t);
-  const live = G.phase === 'play' || G.phase === 'defeat' || G.phase === 'clear';
-  if (live) {
+  if (typeof EnvironmentSystem !== 'undefined' && EnvironmentSystem.update) EnvironmentSystem.update(dt);
+  const menuHold = typeof MenuSystem !== 'undefined' && MenuSystem.isActive && MenuSystem.isActive();
+  const live = G.phase === 'play' || G.phase === 'defeat' || G.phase === 'clear' || G.phase === 'victory';
+  if (live && !menuHold) {
     updateWaves(dt); aiThink(dt);
     for (const t of G.towers) if (t.alive) t.update(dt);
+    if (typeof CastleSystem !== 'undefined' && CastleSystem.update) CastleSystem.update(dt);
+    if (typeof TrapSystem !== 'undefined' && TrapSystem.update) TrapSystem.update(dt);
     updateUnits(dt);
     for (let i = G.mons.length - 1; i >= 0; i--) if (G.mons[i].dead) swapRemove(G.mons, i);
     updateProjectiles(dt);
-    for (const m of G.mons) drawMonster(m, G.t);
+    for (const m of G.mons) {
+      if (m.hasCustomRig && typeof m.updateVisuals === 'function') m.updateVisuals(dt, G.t);
+      drawMonster(m, G.t);
+    }
     for (const f of G.men) if (!f.dead) drawFootman(f);
     if (G.phase === 'play') {
       const k0 = (G.gold >= 70 ? 1 : .5) * (UI.manual ? 1.25 : 1);
@@ -95,6 +114,9 @@ function step(rdt) {
         FX.add.push(p.x, p.y + .07, p.z, sz, sz, 0, 0, 2.6, 1.6, .55, a, 4, 0, .52, 1);
       }
     }
+  } else if (live && menuHold) {
+    for (const m of G.mons) if (!m.dead) drawMonster(m, G.t);
+    for (const f of G.men) if (!f.dead) drawFootman(f);
   }
   const spray = B.bio.spray;
   if (live && B.fallAt && spray === 'lava') {
@@ -108,6 +130,7 @@ function step(rdt) {
     if (rnd() < dt * 16) { const tau = rr(.05, .5), o = f.ext + f.v0 * tau, sd = rr(-.9, .9) * f.w; fxPart(f.x + f.ox * o + ax * sd, f.y - 4.5 * tau * tau, f.z + f.oz * o + az * sd, f.ox * rr(.8, 1.6) + rr(-.3, .3), rr(-1, .6) - 9 * tau, f.oz * rr(.8, 1.6) + rr(-.3, .3), rr(.5, .9), rr(.04, .065), .3, .42, .62, { grav: 9, drag: .2 }); }
   }
   updateDebris(dt, FX.groundAt, d => { UI.coinFrom(d.p.x, d.p.y, d.p.z, d.value || 0); fxTimed(5, d.p.x, d.p.y, d.p.z, .5, .5, 2.4, 1.8, .6, .8, .12); });
+  if (typeof updateWeatherOverride === 'function') updateWeatherOverride(dt);
   updatePhase(dt);
   updateCamera(dt);
   updateLights(dt, G.t, CAM.x, CAM.z);
@@ -127,9 +150,24 @@ function frame(now) {
   requestAnimationFrame(frame);
   if (now - _last < 10.5) return;
   const raw = (now - _last) / 1000, rdt = Math.min(.05, Math.max(.001, raw)); _last = now; R.frameDt = rdt;
-  if (G.paused) { updateCamera(rdt); UI.update(rdt); } else for (let i = 0; i < G.speed; i++) step(rdt);
+  G.camPunch = Math.max(0, (G.camPunch || 0) - rdt * 5.5);
+  if (G.paused) { updateCamera(rdt); UI.update(rdt); } else if ((G.hitstop || 0) > 0) {
+    G.hitstop = Math.max(0, G.hitstop - rdt);
+    G.parryCd = Math.max(0, (G.parryCd || 0) - rdt);
+    UI.update(rdt);
+  } else {
+    G.parryCd = Math.max(0, (G.parryCd || 0) - rdt);
+    const ts = clamp(G.timeScale || 1, 0.25, 4);
+    const total = rdt * ts * G.speed;
+    const sub = Math.max(1, Math.ceil(total / 0.05));
+    const subDt = total / sub;
+    for (let i = 0; i < sub; i++) step(subDt);
+  }
+  R.rawFrameDt = raw;
   R.fade = Math.min(1, R.fade + rdt * 1.6);
-  applyCamera(); renderFrame(); UI.draw();
+  applyCamera();
+  if (typeof R.onDebugTick === 'function') R.onDebugTick(rdt, raw);
+  renderFrame(); UI.draw();
   if (document.hidden || raw > .25) { _acc = 0; _frames = 0; return; }
   _acc += raw; _frames++;
   if (_acc >= 2) {
@@ -157,11 +195,14 @@ function boot() {
     S.rock(.12, -.2, .04, .15, C(0x767b88), {}); S.rock(.09, .22, .03, -.12, C(0x4c505c), {});
   }, 14, { rad: .1 });
   G.boardSeed = HASH.seed ? +HASH.seed : 1 + Math.floor(Math.random() * 9000);
-  G.boardIndex = +(HASH.board || 0); G.level = +(HASH.level || 0);
-  { const bi = HASH.biome === undefined ? -1 : BIOMES.findIndex(b => b.key === HASH.biome || b.name.toLowerCase() === String(HASH.biome).toLowerCase()); BIOME.start = (bi >= 0 ? bi : HASH.biome !== undefined && isFinite(+HASH.biome) ? +HASH.biome : HASH.seed ? 0 : Math.floor(Math.random() * BIOMES.length)) - G.boardIndex; }
-  const B = G.B = buildBoard(G.boardSeed++, G.boardIndex++);
+  G.boardIndex = +(HASH.board || 0); G.level = +(HASH.level || 0); G.levelId = String(G.level);
+  { const bl = biomeList(), bi = HASH.biome === undefined ? -1 : bl.findIndex(b => b.key === HASH.biome || b.name.toLowerCase() === String(HASH.biome).toLowerCase()); BIOME.start = (bi >= 0 ? bi : HASH.biome !== undefined && isFinite(+HASH.biome) ? +HASH.biome : HASH.seed ? 0 : Math.floor(Math.random() * bl.length)) - G.boardIndex; }
+  const B = G.B = buildBoard(G.boardSeed++, G.boardIndex++, { levelDef: regGetLevel(G.level), levelId: G.levelId });
   R.scene.add(B.group); activateBoard(B, true);
+  if (typeof SkillTree !== 'undefined') SkillTree.init();
+  if (typeof CastleResearch !== 'undefined' && CastleResearch.init) CastleResearch.init();
   beginBattle(true);
+  if (typeof CastleSystem !== 'undefined' && CastleSystem.init) CastleSystem.init();
   window.addEventListener('resize', resizeRenderer);
   window.addEventListener('orientationchange', () => setTimeout(resizeRenderer, 120));
   if (window.visualViewport) window.visualViewport.addEventListener('resize', resizeRenderer);
@@ -170,11 +211,16 @@ function boot() {
   document.addEventListener('visibilitychange', () => { AU.setPaused(document.hidden); UI.dropTouches(); if (!document.hidden) { _last = performance.now(); UI.keepAwake(); } });
   window.addEventListener('blur', () => UI.dropTouches());
   for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(ev, () => setTimeout(resizeRenderer, 60));
-  window.__cw = { G, R, CAM, UI, LT, FX, AI, PX, MON, step, setPhase, spawnMonster, hitMonster, MAT, tick(dt, render) { R.frameDt = dt; step(dt); R.fade = 1; applyCamera(); if (render) renderFrame(); UI.draw(); }, bench(n = 40) { const gl = R.renderer.getContext(), px = new Uint8Array(4); applyCamera(); renderFrame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const t0 = performance.now(); for (let i = 0; i < n; i++) { applyCamera(); renderFrame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } return +((performance.now() - t0) / n).toFixed(2); }, build(i, kind, lvl) { const pad = G.B.pads[i]; if (pad.tower) return; G.gold += 999; const t = buildTower(pad, kind, false); for (let k = 0; k < 90; k++) step(1 / 30); for (let l = 0; l < (lvl || 0); l++) { G.gold += 999; upgradeTower(t); for (let k = 0; k < 90; k++) step(1 / 30); } return t.kind + t.lvl; } };
+  window.__cw = { G, R, CAM, UI, LT, FX, AI, PX, MON, REGISTRIES, ModifierSystem, SkillTree, Research: (typeof CastleResearch !== 'undefined' ? CastleResearch : null), Castle: (typeof CastleSystem !== 'undefined' ? CastleSystem : null), Traps: (typeof TrapSystem !== 'undefined' ? TrapSystem : null), Environment: (typeof EnvironmentSystem !== 'undefined' ? EnvironmentSystem : null), Menu: (typeof MenuSystem !== 'undefined' ? MenuSystem : null), WaveDirector: (typeof WaveDirector !== 'undefined' ? WaveDirector : null), StoryCampaign: (typeof StoryCampaign !== 'undefined' ? StoryCampaign : null), AegisParry: (typeof AegisParry !== 'undefined' ? AegisParry : null), triggerParry: () => (typeof triggerAegisParry === 'function' ? triggerAegisParry() : null), getHotspots: (n = 2) => (typeof getKillHotspots === 'function' ? getKillHotspots(n) : []), applyArtStyle: (styleId, opts) => (typeof applyArtStyle === 'function' ? applyArtStyle(styleId, opts) : false), getTerrainHeight: (x, z) => (typeof getTerrainHeight === 'function' ? getTerrainHeight(x, z) : 0), autoPlaceBridges: (style) => (typeof EnvironmentSystem !== 'undefined' ? EnvironmentSystem.autoPlaceBridges(regGetLevel(G.levelId !== undefined ? G.levelId : G.level), G.B, style) : []), Telemetry, STORM_WEATHER, setWeatherOverride, clearWeatherOverride, forceBossAbility, applyBiome, rebuildLevel, syncEnemyStats, step, setPhase, spawnMonster, hitMonster, MAT, tick(dt, render) { R.frameDt = dt; step(dt); R.fade = 1; applyCamera(); if (render) renderFrame(); UI.draw(); }, bench(n = 40) { const gl = R.renderer.getContext(), px = new Uint8Array(4); applyCamera(); renderFrame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const t0 = performance.now(); for (let i = 0; i < n; i++) { applyCamera(); renderFrame(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } return +((performance.now() - t0) / n).toFixed(2); }, build(i, kind, lvl) { const pad = G.B.pads[i]; if (pad.tower) return; G.gold += 999; const t = buildTower(pad, kind, false); for (let k = 0; k < 90; k++) step(1 / 30); for (let l = 0; l < (lvl || 0); l++) { G.gold += 999; upgradeTower(t); for (let k = 0; k < 90; k++) step(1 / 30); } return t.kind + t.lvl; } };
   if (HASH.k) G.k = +HASH.k;
   if (HASH.ff) { const n = Math.round(+HASH.ff * 30); for (let i = 0; i < n; i++) step(1 / 30); CAM.sx = CAM.fx; CAM.sz = CAM.fz; R.fade = 1; }
   if (HASH.phase) setPhase(HASH.phase);
   if (HASH.cam) { const c = HASH.cam.split(',').map(Number); window.__cw.lock = c; }
+  if (typeof UITheme !== 'undefined' && UITheme.init) UITheme.init();
+  if (typeof initDevPanel === 'function') initDevPanel();
+  if (typeof initLevelDesigner === 'function') initLevelDesigner();
+  if (typeof initEnemyMaker === 'function') initEnemyMaker();
+  if (typeof MenuSystem !== 'undefined' && MenuSystem.init) MenuSystem.init();
   const ld = document.getElementById('load'); if (ld) ld.remove();
   if (HASH.manual) return;
   _last = performance.now();
@@ -182,6 +228,6 @@ function boot() {
 }
 function start() {
   try { boot(); }
-  catch (e) { const ld = document.getElementById('load'); if (ld) ld.innerHTML = 'Cinderwatch could not start.<br><small>It needs a browser with WebGL 2 turned on.</small>'; throw e; }
+  catch (e) { const ld = document.getElementById('load'); if (ld) ld.innerHTML = 'Holdfast could not start.<br><small>It needs a browser with WebGL 2 turned on.</small>'; throw e; }
 }
 if (HASH.manual || HASH.ff) start(); else requestAnimationFrame(() => setTimeout(start, 0));

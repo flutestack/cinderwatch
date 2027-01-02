@@ -1,5 +1,21 @@
 
-const WX = { mesh: null, u: null, fade: 1 };
+const WX = { mesh: null, u: null, fade: 1, override: null };
+const STORM_WEATHER = {
+  n: [0.82, 0.18],
+  velA: [-6.4, -14.5, 2.8],
+  swayA: [0.35, 2.6],
+  sizeA: [0.045, 0.085],
+  colA: [0.58, 0.72, 1.05, 0.9],
+  alA: [0.95, 0, 1.45],
+  yA: [-3, 18],
+  velB: [-3.8, -1.6, 1.6],
+  swayB: [0.85, 1.8],
+  sizeB: [0.08, 0.15],
+  colB: [0.34, 0.42, 0.68, 0.85],
+  alB: [0.46, 0, 0.85],
+  yB: [-1, 10],
+  amb: [0.24, 0.34, 0.56],
+};
 function initWeather() {
   const N = 2600, g = new THREE.InstancedBufferGeometry(), rng = makeRng(4242), seed = new Float32Array(N * 4);
   for (let i = 0; i < N; i++) { seed[i * 4] = rng(); seed[i * 4 + 1] = rng(); seed[i * 4 + 2] = rng(); seed[i * 4 + 3] = (i + .5) / N; }
@@ -38,8 +54,50 @@ void main(){ float a = smoothstep(1.0, 0.25, length(vUv)) * vCol.a; gl_FragColor
   WX.mesh = new THREE.Mesh(g, m); WX.mesh.frustumCulled = false; WX.mesh.renderOrder = 4; R.scene.add(WX.mesh);
 }
 function setWeather(w, instant) {
+  if (!WX.u || !w) return;
   const u = WX.u;
   u.uN.value.fromArray(w.n); u.uVelA.value.fromArray(w.velA); u.uVelB.value.fromArray(w.velB); u.uSwayA.value.fromArray(w.swayA); u.uSwayB.value.fromArray(w.swayB);
   u.uSizeA.value.fromArray(w.sizeA); u.uSizeB.value.fromArray(w.sizeB); u.uColA.value.fromArray(w.colA); u.uColB.value.fromArray(w.colB); u.uAlA.value.fromArray(w.alA); u.uAlB.value.fromArray(w.alB); u.uYA.value.fromArray(w.yA); u.uYB.value.fromArray(w.yB);
+  if (w.amb) u.uAmb.value.fromArray(w.amb);
   WX.fade = instant ? 1 : 0; u.uFade.value = WX.fade;
 }
+function setWeatherOverride(weatherCfg, duration, owner, onEnd) {
+  if (!WX.u) return;
+  const w = weatherCfg || STORM_WEATHER;
+  const prev = (WX.override && WX.override.prev)
+    ? WX.override.prev
+    : (typeof G !== 'undefined' && G.B && G.B.bio ? (G.B.bio.weather || G.B.bio.wx) : null);
+  if (WX.override && WX.override.onEnd && WX.override.owner !== owner) {
+    try { WX.override.onEnd(); } catch (e) {}
+  }
+  WX.override = { weather: w, timer: Math.max(0.1, duration || 10), prev, owner: owner || null, onEnd: onEnd || null };
+  setWeather(w, false);
+  if (typeof LOOK !== 'undefined' && LOOK.to && w.amb) LOOK.to.wamb = w.amb.slice();
+}
+function clearWeatherOverride(owner) {
+  const ov = WX.override;
+  if (!ov) return;
+  if (owner && ov.owner !== owner) return;
+  WX.override = null;
+  const restore = (typeof G !== 'undefined' && G.B && G.B.bio && (G.B.bio.weather || G.B.bio.wx)) || ov.prev;
+  if (restore) {
+    setWeather(restore, false);
+    if (typeof LOOK !== 'undefined' && LOOK.to && restore.amb) LOOK.to.wamb = restore.amb.slice();
+  }
+  if (ov.onEnd) {
+    try { ov.onEnd(); } catch (e) {}
+  }
+}
+function updateWeatherOverride(dt) {
+  const ov = WX.override;
+  if (!ov) return;
+  ov.timer -= dt;
+  if (ov.owner && (ov.owner.dead || ov.owner.dying > 0 || ov.owner.hp <= 0)) {
+    clearWeatherOverride(ov.owner);
+    return;
+  }
+  if (ov.timer <= 0) {
+    clearWeatherOverride(ov.owner);
+  }
+}
+

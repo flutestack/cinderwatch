@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --input-type=module -e \"import fs from 'node:fs'; if (!fs.existsSync('index.html')) { console.error('Missing index.html'); process.exit(1); } console.log('Static build ready.');\"",
+    "build": "python3 tools/build.py && node --check server.js",
     "lint": "node --check server.js"
   },
   "engines": {

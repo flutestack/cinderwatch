@@ -198,29 +198,22 @@ const PROP = {
 };
 
 function buildBridge(B) {
-  const i = B.ci0, x = B.px[i], z = B.pz[i], ang = Math.atan2(B.tz[i], B.tx[i]), rng = B.rng, T = new Soup();
-  const y0 = B.py[i], bed = B.wlc - .5 - y0, spring = B.wlc + .08 - y0, wHalf = ROAD_HALF + .34, A = 1.3;
-  const yd = u => B.py[clamp(Math.round(i + u / PATH_STEP), 0, B.n - 1)] - y0;
-  const crown = yd(0) - .34;
-  const yArch = u => spring + (crown - spring) * Math.sqrt(Math.max(0, 1 - (u / A) * (u / A)));
-  const mc = () => mixC(COL.stoneD, COL.stoneL, rng());
-  for (let k = -5; k < 5; k++) {
-    const u = (k + .5) * .62, top = yd(u);
-    T.box(.63, .26, wHalf * 2 - .1, u, top - .16, 0, COL.stoneD, { l: L_MASON });
-    for (const side of [-1, 1]) {
-      const zz = side * wHalf;
-      T.box(.63, .52, .3, u, top + .22, zz, mc(), { l: L_MASON });
-      if (k % 2 === 0) T.box(.3, .14, .36, u, top + .55, zz, mc(), { l: L_MASON });
-      const bot = Math.abs(u) < A ? yArch(u) : bed - .3;
-      if (top - .05 - bot > .04) T.box(.63, top - .05 - bot, .3, u, (top - .05 + bot) / 2, zz, mc(), { l: L_MASON });
-    }
-  }
-  for (const side of [-1, 1]) {
-    for (let k = 0; k <= 8; k++) { const th = PI * k / 8, u = Math.cos(th) * A; T.box(.42, .22, .38, u, spring + (crown - spring) * Math.sin(th) - .05, side * wHalf, COL.stoneL, { l: L_MASON, r: [0, 0, th - HPI] }); }
-    for (const u of [-3.25, 3.25]) { const t = yd(u); T.box(.5, 1.25, .5, u, t + .3, side * wHalf, mc(), { l: L_MASON }); T.box(.62, .13, .62, u, t + .98, side * wHalf, COL.stoneL, { l: L_MASON }); T.cone(.2, .25, u, t + 1.15, side * wHalf, COL.stoneD, { n: 4, l: L_ROCK }); }
-  }
-  if (B.bio.key === 'frost') for (const side of [-1, 1]) for (let u = -1.15; u <= 1.16; u += .21) { const h = rng.range(.12, .55); T.cone(.04 + .03 * rng(), h, u, yArch(u) - h / 2 - .04, side * (wHalf + .03), COL.ice, { n: 5, r: [PI, 0, 0], rough: .14, emis: .012 }); }
-  B.put(T, x, z, { y: y0, ry: -ang, ao: null });
+  if (B.cross && B.cross.fallback) return;
+  const i = B.ci0, x = B.px[i], z = B.pz[i], y0 = B.py[i];
+  const yaw = Math.atan2(B.tx[i] || 0, B.tz[i] || 1);
+  const width = (ROAD_HALF + .34) * 2;
+  // Record as swappable streamBridge so Art Style switches swap stone_arch / timber / iron_truss / neon_grid live
+  B.streamBridge = {
+    id: 'stream_bridge',
+    style: 'stone_arch',
+    x,
+    y: y0,
+    z,
+    length: 6.4,
+    width,
+    yaw,
+    auto: true,
+  };
   B.bridge = { x, z, y: y0 };
 }
 
@@ -233,7 +226,9 @@ function buildPads(B) {
     for (let k = 0; k < 8; k++) { const a = k / 8 * TAU; T.box(.46, .2, .28, Math.cos(a) * 1.34, .1 + rng() * .06, Math.sin(a) * 1.34, mixC(rim, top, rng() * .5), { l: L_ROCK, r: [rng.range(-.1, .1), -a + HPI, 0], emis: .026 }); }
     for (let k = 0; k < 8; k++) { const a = (k + .5) / 8 * TAU; T.box(.62, .03, .09, Math.cos(a) * .8, .333, Math.sin(a) * .8, brass, { l: L_METAL, rough: .4, emis: .07, jit: 0, r: [0, -a + HPI, 0] }); }
     for (const r of [0, HPI]) T.box(.5, .03, .09, 0, .333, 0, brass, { l: L_METAL, rough: .4, emis: .07, jit: 0, r: [0, r, 0] });
-    B.put(T, p.x, p.z, { y: p.y0, ry: rng() * TAU, ao: [0, .3, .7] });
+    const placed = new Soup();
+    placed.merge(T, { ry: rng() * TAU, ao: [0, .3, .7] });
+    B.rawPads.push({ soup: placed, x: p.x, y: p.y0, z: p.z });
   }
 }
 
@@ -300,8 +295,9 @@ function buildKeep(B) {
 
 function buildCave(B) {
   const rng = B.rng, zc = B.zc, T = new Soup(), D = new Soup();
-  let i0 = 0; for (let i = 0; i < B.n; i++) if (B.px[i] >= -14.6) { i0 = i; break; }
-  const y0 = B.py[i0], ox = -14.5;
+  const cx = B.lay && B.lay.cave ? B.lay.cave.x : -14.6;
+  let i0 = 0; for (let i = 0; i < B.n; i++) if (B.px[i] >= cx) { i0 = i; break; }
+  const y0 = B.py[i0], ox = cx === -14.6 ? -14.5 : cx;
   const rk = (r, x, y, z, o = {}) => T.rock(r, x, y, z, mixC(COL.stoneD, COL.stone, rng() * .7), o);
   for (const s of [-1, 1]) { rk(1.3, .1, .65, s * 2.45); rk(1.1, .2, 1.9, s * 2.3); rk(.95, .2, 2.95, s * 1.95); rk(.62, 1.0, .3, s * 2.15); rk(.45, 1.5, .2, s * 1.95); }
   rk(1.35, .15, 3.65, 0, { sq: .55 }); rk(1.05, .25, 3.55, -1.05, { sq: .6 }); rk(1.05, .25, 3.55, 1.05, { sq: .6 });
@@ -381,17 +377,52 @@ function scatterProps(B) {
   }
   for (let k = 0; k < 6; k++) { const x = B.lay.cave.x + rng.range(1.8, 7), z = B.zc + rng.sign() * rng.range(1.9, 5); if (free(x, z, .4, .2)) drop(T => PROP.bones(T, rng, rng.int(4, 7)), .5, { at: [x, z], ao: null }); }
   for (let k = 0; k < 5; k++) drop(T => PROP.bones(T, rng, rng.int(3, 5)), .45, { ao: null });
-  for (let k = 0; k < 3; k++) drop(T => PROP.cairn(T, rng), .5, {});
-  BIOME_DRESS[bio.key]({ B, rng, drop, find, beside, free, at, H, placed, slope });
-  const trees = [];
-  for (const [kind, cnt, h0, h1] of bio.trees) for (let k = 0; k < cnt; k++) { const h = rng.range(h0, h1), p = drop(T => PROP[kind](T, rng, h), kind === 'tree' || kind === 'charred' ? .55 : .8, { far: 1.0, water: kind === 'palm' && k < 6 ? 5.5 : 0 }); if (p && kind === 'tree') trees.push([p, h]); }
-  for (let k = 0; k < bio.webs && k < trees.length; k++) {
-    const [p, h] = trees[k], y = H(p[0], p[1]), a = rng() * TAU, T = new Soup();
-    PROP.web(T, [0, h * .42, 0], [Math.cos(a) * .9, h * .55, Math.sin(a) * .9], [Math.cos(a) * .7, h * .18, Math.sin(a) * .7]);
-    B.put(T, p[0], p[1], { y, ao: null });
+  B.legacyProps = B.legacyProps || { trees: [], landmarks: [], rocks: [] };
+  // Record landmark anchor positions into B.legacyProps.landmarks so they swap live with each Art Style
+  for (let k = 0; k < 7; k++) {
+    const p = find(1.15, { far: 1.4, maxSlope: 0.42 });
+    if (p) {
+      B.legacyProps.landmarks.push({ x: p[0], z: p[1], scale: +(rng.range(0.85, 1.25)).toFixed(2), ry: +(rng() * TAU).toFixed(3), kind: 'landmark' });
+      placed.push([p[0], p[1], 1.15]);
+    }
+  }
+  (BIOME_DRESS[bio.key] || BIOME_DRESS[bio.dress] || BIOME_DRESS.ashen)({ B, rng, drop, find, beside, free, at, H, placed, slope });
+  // Convert base-map trees into instanced swappable B.legacyProps.trees
+  let totalWantedTrees = 0;
+  for (const [kind, cnt, h0, h1] of bio.trees) {
+    totalWantedTrees += cnt;
+    for (let k = 0; k < cnt; k++) {
+      const h = rng.range(h0, h1);
+      const p = find(kind === 'tree' || kind === 'charred' ? .65 : .85, { far: 1.0, water: kind === 'palm' && k < 6 ? 5.5 : 0 });
+      if (p) {
+        const sc = clamp(h / 3.4, 0.72, 1.52);
+        B.legacyProps.trees.push({ x: p[0], z: p[1], scale: +sc.toFixed(2), ry: +(rng() * TAU).toFixed(3), kind: 'tree' });
+        placed.push([p[0], p[1], .85]);
+      }
+    }
+  }
+  // Ensure every map has a healthy baseline ring of swappable trees even if biome default is sparse
+  const minTrees = Math.max(18, totalWantedTrees);
+  for (let k = B.legacyProps.trees.length; k < minTrees; k++) {
+    const p = find(0.85, { far: 1.2, maxSlope: 0.45 });
+    if (p) {
+      B.legacyProps.trees.push({ x: p[0], z: p[1], scale: +(rng.range(0.82, 1.38)).toFixed(2), ry: +(rng() * TAU).toFixed(3), kind: 'tree' });
+      placed.push([p[0], p[1], 0.85]);
+    }
   }
   for (let k = 0; k < bio.stumps; k++) drop(T => PROP.stump(T, rng), .4, {});
-  for (let k = 0; k < bio.rocks; k++) { const r = rng() < .2 ? rng.range(.6, 1.25) : rng.range(.16, .5); drop(T => T.rock(r, 0, r * .28, 0, mixC(COL.stoneD, COL.stone, rng())), r * .8, { steep: true, roadMin: .25, ao: [0, r * .6, .6] }); }
+  for (let k = 0; k < bio.rocks; k++) {
+    const r = rng() < .25 ? rng.range(.58, 1.25) : rng.range(.18, .48);
+    if (r >= 0.48) {
+      const p = find(r * .85, { steep: true, roadMin: .35 });
+      if (p) {
+        B.legacyProps.rocks.push({ x: p[0], z: p[1], scale: +(r * 1.15).toFixed(2), ry: +(rng() * TAU).toFixed(3), kind: 'rock' });
+        placed.push([p[0], p[1], r * .85]);
+      }
+    } else {
+      drop(T => T.rock(r, 0, r * .28, 0, mixC(COL.stoneD, COL.stone, rng())), r * .8, { steep: true, roadMin: .25, ao: [0, r * .6, .6] });
+    }
+  }
   for (let k = 0; k < bio.tufts; k++) {
     const x = rng.range(-BH + .8, BH - .8), z = rng.range(-BH + .8, BH - .8);
     if (B.dRoadAt(x, z) < ROAD_HALF + .35 || waterD(x, z) < 1.1 || slope(x, z) > .5) continue;
